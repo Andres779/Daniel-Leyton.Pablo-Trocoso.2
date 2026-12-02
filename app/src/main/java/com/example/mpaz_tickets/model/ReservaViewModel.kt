@@ -5,11 +5,7 @@ import android.graphics.Bitmap
 import android.provider.CalendarContract
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.mpaz_tickets.data.AuditoriaEntity
-import com.example.mpaz_tickets.data.EstadoSolicitud
 import com.example.mpaz_tickets.data.ReservasRepository
-import com.example.mpaz_tickets.data.SolicitudReserva
-import com.example.mpaz_tickets.data.UsuarioEntity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,15 +19,7 @@ import java.util.Locale
 
 class ReservaViewModel(private val repository: ReservasRepository) : ViewModel() {
 
-    // 1. ESTADOS Y FLUJOS (STATE FLOWS)
-    // Usuarios que se insertan SOLO la primera vez que se abre la app
-    private val usuariosIniciales = listOf(
-        Usuario("1", "Inspector General", "inspector@colegiomariapaz.cl", "123456", RolUsuario.INSPECTORIA),
-        Usuario("2", "Profe Juan", "juan@colegiomariapaz.cl", "123456", RolUsuario.AUTORIZADO),
-        Usuario("3", "Profe Ana", "ana@colegiomariapaz.cl", "123456", RolUsuario.AUTORIZADO)
-    )
-
-    // Se llena desde la base de datos (ver init)
+    // 1. ESTADOS Y FLUJOS (se llenan desde Room, que se sincroniza con la API Spring Boot)
     private val _usuarios = MutableStateFlow<List<Usuario>>(emptyList())
     val usuarios: StateFlow<List<Usuario>> = _usuarios.asStateFlow()
 
@@ -44,6 +32,18 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
     private val _historial = MutableStateFlow<List<EventoAuditoria>>(emptyList())
     val historial: StateFlow<List<EventoAuditoria>> = _historial.asStateFlow()
 
+    private val _espaciosDetalle = MutableStateFlow<List<EspacioDetalle>>(emptyList())
+    val espaciosDetalle: StateFlow<List<EspacioDetalle>> = _espaciosDetalle.asStateFlow()
+
+    // Último error de una acción sin pantalla de resultado (opcional: mostrarlo en un Snackbar)
+    private val _mensajeError = MutableStateFlow<String?>(null)
+    val mensajeError: StateFlow<String?> = _mensajeError.asStateFlow()
+
+    fun limpiarMensajeError() {
+        _mensajeError.value = null
+    }
+
+    // Las notificaciones siguen siendo locales (la API no las maneja)
     private val _notificacionesInternas = MutableStateFlow<List<NotificacionConDestino>>(emptyList())
 
     val notificaciones: StateFlow<List<Notificacion>> = combine(_usuarioActual, _notificacionesInternas) { usuario, listaNotis ->
@@ -64,86 +64,98 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
     private val _fotoEvidencia = MutableStateFlow<Bitmap?>(null)
     val fotoEvidencia: StateFlow<Bitmap?> = _fotoEvidencia.asStateFlow()
 
-    // 2. INICIALIZACIÓN DE LA BASE DE DATOS
+    // 2. CARGA DE DATOS DESDE LA API
     init {
-        viewModelScope.launch {
-            repository.obtenerTodasLasReservas().collect { listaDeBaseDeDatos ->
-                _reservas.value = listaDeBaseDeDatos.map { it.toReserva() }
-            }
-        }
-
-        // Usuarios: siembra inicial (solo si la tabla está vacía) y observación
-        viewModelScope.launch {
-            repository.sembrarUsuariosSiVacio(usuariosIniciales.map { it.toEntity() })
-        }
-        viewModelScope.launch {
-            repository.obtenerUsuarios().collect { lista ->
-                _usuarios.value = lista.map { it.toUsuario() }
-            }
-        }
-
-        // Historial de auditoría persistente
-        viewModelScope.launch {
-            repository.obtenerHistorial().collect { lista ->
-                _historial.value = lista.map { it.toEvento() }
-            }
-        }
+        // La pantalla siempre lee de Room (almacenamiento local)...
+        viewModelScope.launch { repository.observarUsuarios().collect { _usuarios.value = it } }
+        viewModelScope.launch { repository.observarReservas().collect { _reservas.value = it } }
+        viewModelScope.launch { repository.observarHistorial().collect { _historial.value = it } }
+        viewModelScope.launch { repository.observarEspacios().collect { _espaciosDetalle.value = it } }
+        // ...y se refresca desde Neon (vía Spring Boot) al abrir la app
+        recargarTodo()
     }
 
-    // 3. GESTIÓN DE AUTENTICACIÓN Y SESIÓN
-    fun iniciarSesion(correo: String, contrasenia: String): Boolean {
-        val user = _usuarios.value.find {
-            it.correo.trim().equals(correo.trim(), ignoreCase = true) && it.contrasenia == contrasenia
+    fun recargarTodo() {
+        viewModelScope.launch { cargarEspacios() }
+        viewModelScope.launch { cargarUsuarios() }
+        viewModelScope.launch { cargarReservas() }
+        viewModelScope.launch { cargarHistorial() }
+    }
+
+    private suspend fun cargarUsuarios() {
+        // Si falla (sin conexión), se siguen mostrando los datos guardados en Room
+        repository.sincronizarUsuarios().onFailure { _mensajeError.value = it.message }
+    }
+
+    private suspend fun cargarReservas() {
+        // Si falla (sin conexión), se siguen mostrando los datos guardados en Room
+        repository.sincronizarReservas().onFailure { _mensajeError.value = it.message }
+    }
+
+    private suspend fun cargarHistorial() {
+        // Si falla (sin conexión), se siguen mostrando los datos guardados en Room
+        repository.sincronizarHistorial().onFailure { _mensajeError.value = it.message }
+    }
+
+    private suspend fun cargarEspacios() {
+        // Si falla (sin conexión), se siguen mostrando los datos guardados en Room
+        repository.sincronizarEspacios().onFailure { _mensajeError.value = it.message }
+    }
+
+    // 3. AUTENTICACIÓN Y SESIÓN
+    /** onResultado recibe null si el login fue exitoso, o el mensaje de error. */
+    fun iniciarSesion(correo: String, contrasenia: String, onResultado: (String?) -> Unit) {
+        viewModelScope.launch {
+            repository.iniciarSesion(correo, contrasenia)
+                .onSuccess { user ->
+                    _usuarioActual.value = user
+                    cargarReservas()
+                    cargarHistorial() // el servidor registró el Login
+                    onResultado(null)
+                }
+                .onFailure { onResultado(it.message ?: "No se pudo iniciar sesión") }
         }
-        if (user != null) {
-            _usuarioActual.value = user
-            registrarAuditoria("Login", "Usuario ${user.nombre} inició sesión")
-            return true
-        }
-        return false
     }
 
     fun cerrarSesion() {
-        registrarAuditoria("Logout", "Usuario ${_usuarioActual.value?.nombre} cerró sesión")
+        registrarEventoApp("Logout", "Usuario ${_usuarioActual.value?.nombre} cerró sesión")
         _usuarioActual.value = null
     }
 
-    // 4. GESTIÓN DE USUARIOS
-    fun crearUsuario(nombre: String, correo: String, rol: RolUsuario, contrasenia: String): String {
-        val correoLimpio = correo.trim().lowercase()
-
-        if (!correoLimpio.endsWith("@colegiomariapaz.cl")) {
-            return "El correo debe ser institucional (@colegiomariapaz.cl)"
+    // 4. GESTIÓN DE USUARIOS (valida el servidor: dominio, correo repetido, permisos)
+    /** onResultado recibe "Éxito" o el mensaje de error. */
+    fun crearUsuario(
+        nombre: String,
+        correo: String,
+        rol: RolUsuario,
+        contrasenia: String,
+        onResultado: (String) -> Unit
+    ) {
+        val actor = _usuarioActual.value ?: run { onResultado("Debes iniciar sesión."); return }
+        viewModelScope.launch {
+            repository.crearUsuario(actor.id, nombre, correo, contrasenia, rol)
+                .onSuccess {
+                    cargarUsuarios()
+                    cargarHistorial()
+                    onResultado("Éxito")
+                }
+                .onFailure { onResultado(it.message ?: "No se pudo crear el usuario") }
         }
-        if (_usuarios.value.any { it.correo.equals(correoLimpio, ignoreCase = true) }) {
-            return "El correo ya está registrado"
-        }
-
-        val nuevoUser = Usuario(
-            id = System.currentTimeMillis().toString(),
-            nombre = nombre,
-            correo = correoLimpio,
-            contrasenia = contrasenia,
-            rol = rol
-        )
-
-        viewModelScope.launch { repository.guardarUsuario(nuevoUser.toEntity()) }
-        registrarAuditoria("Usuario Creado", "Inspectoría creó a $nombre (${rol.displayName})")
-        return "Éxito"
     }
 
     fun eliminarUsuario(idUsuario: String) {
-        val usuarioAEliminar = _usuarios.value.find { it.id == idUsuario } ?: return
-        // No permitir que Inspectoría se elimine a sí misma mientras tiene la sesión abierta
-        if (usuarioAEliminar.id == _usuarioActual.value?.id) return
-        if (usuarioAEliminar.rol == RolUsuario.INSPECTORIA && _usuarios.value.count { it.rol == RolUsuario.INSPECTORIA } <= 1) {
-            return
+        val actor = _usuarioActual.value ?: return
+        viewModelScope.launch {
+            repository.eliminarUsuario(actor.id, idUsuario)
+                .onSuccess {
+                    cargarUsuarios()
+                    cargarHistorial()
+                }
+                .onFailure { _mensajeError.value = it.message }
         }
-        viewModelScope.launch { repository.eliminarUsuario(idUsuario) }
-        registrarAuditoria("Usuario Eliminado", "Se eliminó al usuario: ${usuarioAEliminar.nombre}")
     }
 
-    // 5. GESTIÓN DE RESERVAS Y BLOQUEOS (CONECTADO A ROOM)
+    // 5. RESERVAS Y BLOQUEOS
     fun obtenerReservasFiltradas(): List<Reserva> {
         val usuario = _usuarioActual.value
         val listaReservas = _reservas.value
@@ -164,6 +176,7 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
         }
     }
 
+    /** onResultado recibe "Éxito" o el mensaje de error del servidor (capacidad, 24 h, choque de horario...). */
     fun crearReserva(
         espacio: TipoEspacio,
         motivo: String,
@@ -172,154 +185,79 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
         horaFin: String,
         actividadEspecifica: String,
         cursoGrupo: String,
-        cantidadParticipantesStr: String
-    ): String {
+        cantidadParticipantesStr: String,
+        onResultado: (String) -> Unit
+    ) {
+        val usuario = _usuarioActual.value ?: run { onResultado("Debes iniciar sesión."); return }
         val cantidad = cantidadParticipantesStr.toIntOrNull() ?: 0
 
-        if (cantidad > espacio.capacidadMaxima) {
-            return "La cantidad de participantes ($cantidad) supera la capacidad máxima de '${espacio.displayName}' (${espacio.capacidadMaxima} personas)."
-        }
-
-        val formatoFecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-        try {
-            val fechaHoraInicioReserva = formatoFecha.parse("$fechaReserva $horaInicio")
-            val fechaHoraActual = Date()
-
-            if (fechaHoraInicioReserva != null) {
-                val diferenciaMilisegundos = fechaHoraInicioReserva.time - fechaHoraActual.time
-                val horasDiferencia = diferenciaMilisegundos / (1000 * 60 * 60)
-
-                if (horasDiferencia < 24) {
-                    return "Las reservas deben realizarse con al menos 24 horas de anticipación."
-                }
-            }
-        } catch (e: Exception) {
-            return "Formato de fecha u hora inválido. Usa dd/MM/yyyy para la fecha y HH:mm para la hora."
-        }
-
-        val usuario = _usuarioActual.value
-        val nombre = usuario?.nombre ?: "Desconocido"
-        val idSolicitante = usuario?.id ?: ""
-
-        val yaExisteDuplicado = _reservas.value.any {
-            it.espacio == espacio &&
-                    it.fechaReserva == fechaReserva &&
-                    it.horaInicio == horaInicio &&
-                    it.horaFin == horaFin &&
-                    (it.estado == EstadoReserva.PENDIENTE || it.estado == EstadoReserva.APROBADA)
-        }
-
-        if (yaExisteDuplicado) {
-            return "El espacio '${espacio.displayName}' ya se encuentra reservado u ocupado en ese horario."
-        }
-
-        val fechaSolicitud = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
-        val nuevaReserva = Reserva(
-            id = "RES-${(1000..9999).random()}",
-            solicitanteId = idSolicitante,
-            solicitanteNombre = nombre,
-            espacio = espacio,
-            motivo = motivo,
-            fechaReserva = fechaReserva,
-            horaInicio = horaInicio,
-            horaFin = horaFin,
-            estado = EstadoReserva.PENDIENTE,
-            fechaSolicitud = fechaSolicitud,
-            actividadEspecifica = actividadEspecifica,
-            cursoGrupo = cursoGrupo,
-            cantidadParticipantes = cantidad
-        )
-
         viewModelScope.launch {
-            repository.crearSolicitud(nuevaReserva.toEntity())
-        }
-
-        registrarAuditoria("Reserva Creada", "Reserva ${nuevaReserva.id} por $nombre para ${espacio.displayName} ($cantidad pers.)")
-
-        val inspectores = _usuarios.value.filter { it.rol == RolUsuario.INSPECTORIA }
-        for (inspector in inspectores) {
-            agregarNotificacion(
-                destinatarioId = inspector.id,
-                titulo = "Nueva Solicitud Pendiente",
-                mensaje = "$nombre solicitó '${espacio.displayName}' para el $fechaReserva ($cantidad part.).",
-                esGlobal = true
+            repository.crearReserva(
+                usuario.id, espacio, motivo, fechaReserva, horaInicio, horaFin,
+                actividadEspecifica, cursoGrupo, cantidad
             )
+                .onSuccess {
+                    cargarReservas()
+                    cargarHistorial()
+                    _usuarios.value.filter { it.rol == RolUsuario.INSPECTORIA }.forEach { inspector ->
+                        agregarNotificacion(
+                            destinatarioId = inspector.id,
+                            titulo = "Nueva Solicitud Pendiente",
+                            mensaje = "${usuario.nombre} solicitó '${espacio.displayName}' para el $fechaReserva ($cantidad part.).",
+                            esGlobal = true
+                        )
+                    }
+                    onResultado("Éxito")
+                }
+                .onFailure { onResultado(it.message ?: "No se pudo crear la reserva") }
         }
-
-        return "Éxito"
     }
 
     fun actualizarEstado(reservaId: String, nuevoEstado: EstadoReserva, justificacion: String = "") {
+        val actor = _usuarioActual.value ?: return
         val reservaAfectada = _reservas.value.find { it.id == reservaId } ?: return
 
-        if (nuevoEstado !in reservaAfectada.estado.transicionesPermitidas()) return
-
         viewModelScope.launch {
-            val reservaActualizada = reservaAfectada.copy(estado = nuevoEstado)
-            repository.responderSolicitud(
-                reservaActualizada.toEntity(),
-                nuevoEstado.name,
-                justificacion
-            )
-        }
+            repository.cambiarEstadoReserva(reservaId, actor.id, nuevoEstado, justificacion)
+                .onSuccess {
+                    cargarReservas()
+                    cargarHistorial()
 
-        val estadoAnterior = reservaAfectada.estado
-        val detalleAuditoria = if (justificacion.isNotBlank()) {
-            "Estado de $reservaId cambió de ${estadoAnterior.displayName} a ${nuevoEstado.displayName}. Motivo: $justificacion"
-        } else {
-            "Estado de $reservaId cambió de ${estadoAnterior.displayName} a ${nuevoEstado.displayName}"
-        }
-        registrarAuditoria("Actualización", detalleAuditoria)
+                    val titulo = when (nuevoEstado) {
+                        EstadoReserva.APROBADA -> "¡Reserva Aprobada!"
+                        EstadoReserva.RECHAZADA -> "Reserva Rechazada"
+                        EstadoReserva.CANCELADA -> "Reserva Cancelada"
+                        else -> "Actualización de Reserva"
+                    }
+                    var mensaje = "Tu solicitud para '${reservaAfectada.espacio.displayName}' el ${reservaAfectada.fechaReserva} ha sido ${nuevoEstado.displayName.lowercase()}."
+                    if (justificacion.isNotBlank()) mensaje += " Motivo: $justificacion"
 
-        val titulo = when (nuevoEstado) {
-            EstadoReserva.APROBADA -> "¡Reserva Aprobada!"
-            EstadoReserva.RECHAZADA -> "Reserva Rechazada"
-            EstadoReserva.CANCELADA -> "Reserva Cancelada"
-            else -> "Actualización de Reserva"
+                    agregarNotificacion(
+                        destinatarioId = reservaAfectada.solicitanteId,
+                        titulo = titulo,
+                        mensaje = mensaje,
+                        esGlobal = false
+                    )
+                }
+                .onFailure { _mensajeError.value = it.message }
         }
-
-        var mensaje = "Tu solicitud para '${reservaAfectada.espacio.displayName}' el ${reservaAfectada.fechaReserva} ha sido ${nuevoEstado.displayName.lowercase()}."
-        if (justificacion.isNotBlank()) {
-            mensaje += " Motivo: $justificacion"
-        }
-
-        agregarNotificacion(
-            destinatarioId = reservaAfectada.solicitanteId,
-            titulo = titulo,
-            mensaje = mensaje,
-            esGlobal = false
-        )
     }
 
     fun bloquearEspacio(espacio: TipoEspacio, fecha: String, horaInicio: String, horaFin: String, motivo: String) {
         val usuario = _usuarioActual.value
         if (usuario?.rol != RolUsuario.INSPECTORIA) return
 
-        val fechaSolicitud = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
-        val bloqueoReserva = Reserva(
-            id = "BLOQUEO-${(1000..9999).random()}",
-            solicitanteId = usuario.id,
-            solicitanteNombre = "[BLOQUEO INSTITUCIONAL] ${usuario.nombre}",
-            espacio = espacio,
-            motivo = "BLOQUEO: $motivo",
-            fechaReserva = fecha,
-            horaInicio = horaInicio,
-            horaFin = horaFin,
-            estado = EstadoReserva.RECHAZADA,
-            fechaSolicitud = fechaSolicitud,
-            actividadEspecifica = "Bloqueo",
-            cursoGrupo = "N/A",
-            cantidadParticipantes = 0
-        )
-
         viewModelScope.launch {
-            repository.crearSolicitud(bloqueoReserva.toEntity())
+            repository.bloquearEspacio(usuario.id, espacio, fecha, horaInicio, horaFin, motivo)
+                .onSuccess {
+                    cargarReservas()
+                    cargarHistorial()
+                }
+                .onFailure { _mensajeError.value = it.message }
         }
-
-        registrarAuditoria("Bloqueo de Espacio", "Se bloqueó '${espacio.displayName}' para el $fecha ($horaInicio $horaFin). Motivo: $motivo")
     }
 
-    // 6. SISTEMA DE NOTIFICACIONES IN-APP
+    // 6. NOTIFICACIONES IN-APP (locales)
     private fun agregarNotificacion(destinatarioId: String, titulo: String, mensaje: String, esGlobal: Boolean) {
         val fechaHoraActual = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
         val nuevaNoti = Notificacion(
@@ -349,57 +287,35 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
         }
     }
 
-    // 7. AUDITORÍA Y REGISTROS
-    private fun registrarAuditoria(accion: String, detalle: String) {
-        val fecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
-        // El evento se arma ANTES de lanzar la corrutina: así, en cerrarSesion(),
-        // queda guardado el nombre del usuario aunque la sesión se cierre enseguida.
-        val evento = AuditoriaEntity(
-            fechaHora = fecha,
-            usuario = _usuarioActual.value?.nombre ?: "Sistema",
-            accion = accion,
-            detalle = detalle
-        )
-        viewModelScope.launch { repository.registrarEvento(evento) }
+    // 7. AUDITORÍA: el servidor registra Login, reservas, usuarios y espacios.
+    // Solo la app envía los eventos que el servidor no ve (Logout y Evidencia fotográfica).
+    private fun registrarEventoApp(accion: String, detalle: String) {
+        // El nombre se lee ANTES de lanzar la corrutina: en cerrarSesion() la sesión se cierra enseguida.
+        val nombre = _usuarioActual.value?.nombre ?: "Sistema"
+        viewModelScope.launch { repository.registrarEvento(nombre, accion, detalle) }
     }
 
-    fun limpiarHistorial() {
-        viewModelScope.launch { repository.limpiarHistorial() }
-    }
-
-    fun registrarCambioEstadoEspacio(espacio: String, nuevoEstado: String) {
-        registrarAuditoria(
-            accion = "Cambio de Estado de Espacio",
-            detalle = "El recinto '$espacio' cambió a estado: '$nuevoEstado'"
-        )
-    }
-
-    // 8. GESTIÓN DE ESPACIOS
-    private val _espaciosDetalle = MutableStateFlow<List<EspacioDetalle>>(
-        listOf(
-            EspacioDetalle(TipoEspacio.LABORATORIO, "Laboratorio de Computación equipado con 30 PCs, proyector y pizarra inteligente.", "Pabellón A, Piso 2", 30, "Disponible"),
-            EspacioDetalle(TipoEspacio.LABORATORIO_CIENCIAS, "Laboratorio de Ciencias equipado para experiencias científicas y experimentación escolar.", "Pabellón B, Piso 2", 25, "Disponible"),
-            EspacioDetalle(TipoEspacio.BIBLIOTECA, "Espacio de lectura silenciosa con mesas de trabajo grupal y colecciones bibliográficas.", "Pabellón B, Piso 1", 40, "Disponible"),
-            EspacioDetalle(TipoEspacio.SALA_SENSORIAL, "Sala acondicionada con estímulos controlados para apoyo pedagógico y bienestar.", "Pabellón C, Piso 1", 15, "Disponible"),
-            EspacioDetalle(TipoEspacio.CIEMP, "Centro de Innovación Educativa Marcela Paz con tecnología y herramientas digitales avanzadas.", "Edificio Central, Piso 2", 20, "Disponible"),
-            EspacioDetalle(TipoEspacio.SALA_REUNIONES, "Sala insonorizada ideal para reuniones de apoderados, UTP o consejo de profesores.", "Edificio Administrativo, Piso 1", 12, "Disponible"),
-            EspacioDetalle(TipoEspacio.HUERTO, "Huerto escolar al aire libre para actividades de ciencias naturales y educación ambiental.", "Zona Exterior / Patio Trasterio", 35, "Disponible")
-        )
-    )
-    val espaciosDetalle: StateFlow<List<EspacioDetalle>> = _espaciosDetalle.asStateFlow()
-
+    // 8. ESPACIOS (solo Inspectoría; el servidor valida y registra el estado anterior en la auditoría)
     fun actualizarEstadoEspacio(tipo: TipoEspacio, nuevoEstado: String) {
-        _espaciosDetalle.value = _espaciosDetalle.value.map { item ->
-            if (item.tipo == tipo) item.copy(estado = nuevoEstado) else item
+        val actor = _usuarioActual.value ?: return
+        val estadoAnterior = _espaciosDetalle.value.find { it.tipo == tipo }?.estado
+        if (estadoAnterior == nuevoEstado) return // sin cambio real
+
+        viewModelScope.launch {
+            repository.cambiarEstadoEspacio(actor.id, tipo, nuevoEstado)
+                .onSuccess {
+                    cargarEspacios()
+                    cargarHistorial()
+                }
+                .onFailure { _mensajeError.value = it.message }
         }
-        registrarCambioEstadoEspacio(tipo.displayName, nuevoEstado)
     }
 
     // --- 9. RECURSOS NATIVOS ---
     fun guardarFotoEvidencia(bitmap: Bitmap?) {
         _fotoEvidencia.value = bitmap
         if (bitmap != null) {
-            registrarAuditoria("Evidencia Fotográfica", "Se capturó una imagen del estado del recinto")
+            registrarEventoApp("Evidencia Fotográfica", "Se capturó una imagen del estado del recinto")
         }
     }
 
@@ -427,60 +343,6 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
             putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, inicio)
             putExtra(CalendarContract.EXTRA_EVENT_END_TIME, fin)
         }
-    }
-
-    // --- CONVERSIÓN ROOM DE/A MODELO ---
-    private fun SolicitudReserva.toReserva(): Reserva {
-        return Reserva(
-            id = this.id,
-            solicitanteId = this.solicitanteId,
-            solicitanteNombre = this.solicitanteNombre,
-            espacio = TipoEspacio.valueOf(this.espacio),
-            motivo = this.motivo,
-            fechaReserva = this.fechaReserva,
-            horaInicio = this.horaInicio,
-            horaFin = this.horaFin,
-            estado = EstadoReserva.valueOf(this.estado),
-            fechaSolicitud = this.fechaSolicitud,
-            actividadEspecifica = this.actividadEspecifica,
-            cursoGrupo = this.cursoGrupo,
-            cantidadParticipantes = this.cantidadParticipantes
-        )
-    }
-
-    private fun Usuario.toEntity() = UsuarioEntity(
-        id = id, nombre = nombre, correo = correo, contrasenia = contrasenia, rol = rol.name
-    )
-
-    private fun UsuarioEntity.toUsuario() = Usuario(
-        id = id, nombre = nombre, correo = correo, contrasenia = contrasenia,
-        rol = RolUsuario.valueOf(rol)
-    )
-
-    private fun AuditoriaEntity.toEvento() = EventoAuditoria(
-        id = id.toString(), fechaHora = fechaHora, usuario = usuario, accion = accion, detalle = detalle
-    )
-
-    private fun Reserva.toEntity(): SolicitudReserva {
-        val formato = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-        val fechaLong = formato.parse("${this.fechaReserva} ${this.horaInicio}")?.time ?: System.currentTimeMillis()
-
-        return SolicitudReserva(
-            id = this.id,
-            solicitanteId = this.solicitanteId,
-            solicitanteNombre = this.solicitanteNombre,
-            espacio = this.espacio.name,
-            motivo = this.motivo,
-            fechaReserva = this.fechaReserva,
-            horaInicio = this.horaInicio,
-            horaFin = this.horaFin,
-            estado = this.estado.name,
-            fechaSolicitud = this.fechaSolicitud,
-            actividadEspecifica = this.actividadEspecifica,
-            cursoGrupo = this.cursoGrupo,
-            cantidadParticipantes = this.cantidadParticipantes,
-            fechaHoraInicio = fechaLong
-        )
     }
 }
 

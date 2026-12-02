@@ -12,15 +12,10 @@ interface UsuariosDao {
     @Query("SELECT * FROM usuarios")
     fun listar(): Flow<List<UsuarioEntity>>
 
-    @Query("SELECT COUNT(*) FROM usuarios")
-    suspend fun contar(): Int
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertar(usuario: UsuarioEntity): Long
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertarTodos(usuarios: List<UsuarioEntity>): List<Long>
 
-    @Query("DELETE FROM usuarios WHERE id = :id")
-    suspend fun eliminar(id: String): Int
+    // Solo para refrescar la caché con lo que devuelve el servidor
+    @Query("DELETE FROM usuarios")
+    suspend fun vaciarCache(): Int
 }

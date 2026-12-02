@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.EventAvailable
@@ -37,7 +38,10 @@ import com.example.mpaz_tickets.model.transicionesPermitidas
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 @Composable
-fun AdminDashboardScreen(viewModel: ReservaViewModel) {
+fun AdminDashboardScreen(
+    viewModel: ReservaViewModel,
+    onBloquearEspacio: () -> Unit = {}
+) {
     val reservas by viewModel.reservas.collectAsState()
     val usuarios by viewModel.usuarios.collectAsState()
     val fotoEvidencia by viewModel.fotoEvidencia.collectAsState() // Observamos la foto
@@ -88,7 +92,14 @@ fun AdminDashboardScreen(viewModel: ReservaViewModel) {
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            IconButton(onClick = onBloquearEspacio) {
+                Icon(
+                    Icons.Default.Block,
+                    contentDescription = "Bloquear espacio",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
             Button(
                 onClick = { mostrarDialogoCrear = true },
                 shape = RoundedCornerShape(50)
@@ -471,8 +482,9 @@ fun DialogoCrearUsuario(viewModel: ReservaViewModel, onDismiss: () -> Unit) {
         },
         confirmButton = {
             Button(onClick = {
-                val resultado = viewModel.crearUsuario(nombre, correo, rolSeleccionado, contrasenia)
-                if (resultado == "Éxito") onDismiss() else mensajeError = resultado
+                viewModel.crearUsuario(nombre, correo, rolSeleccionado, contrasenia) { resultado ->
+                    if (resultado == "Éxito") onDismiss() else mensajeError = resultado
+                }
             }) { Text("Crear") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }

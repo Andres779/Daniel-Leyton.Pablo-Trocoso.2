@@ -29,6 +29,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavController
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -42,6 +44,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.room.Room
 import com.example.mpaz_tickets.data.AppDatabase
 import com.example.mpaz_tickets.data.ReservasRepository
+import com.example.mpaz_tickets.network.RetrofitClient
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,17 +63,14 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
+        // Almacenamiento local (caché de lo que hay en Neon)
         val db = Room.databaseBuilder(
             applicationContext,
             AppDatabase::class.java,
             "reservas.db"
         ).fallbackToDestructiveMigration().build()
 
-        val repository = ReservasRepository(
-            db.reservasDao(),
-            db.usuariosDao(),
-            db.auditoriaDao()
-        )
+        val repository = ReservasRepository(RetrofitClient.api, db)
 
         val factory = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -99,6 +99,15 @@ sealed class Screen(val route: String) {
     object BloquearEspacio : Screen("bloquear_espacio")
     object AdminDashboard : Screen("admin_dashboard")
     object Historial : Screen("historial")
+}
+
+// Navegación de la barra inferior: evita apilar pantallas repetidas y conserva el estado de cada pestaña
+private fun NavController.navegarA(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -242,28 +251,28 @@ fun MainApp(viewModel: ReservaViewModel) {
                         label = { Text("Inicio", maxLines = 1) },
                         selected = currentRoute == Screen.Home.route,
                         colors = coloresItem,
-                        onClick = { navController.navigate(Screen.Home.route) }
+                        onClick = { navController.navegarA(Screen.Home.route) }
                     )
                     NavigationBarItem(
                         icon = { Icon(Icons.Default.Add, contentDescription = "Crear") },
                         label = { Text("Crear", maxLines = 1) },
                         selected = currentRoute == Screen.CrearReserva.route,
                         colors = coloresItem,
-                        onClick = { navController.navigate(Screen.CrearReserva.route) }
+                        onClick = { navController.navegarA(Screen.CrearReserva.route) }
                     )
                     NavigationBarItem(
                         icon = { Icon(Icons.Default.EventAvailable, contentDescription = "Mis Reservas") },
                         label = { Text("Reservas", maxLines = 1) },
                         selected = currentRoute == Screen.MisReservas.route,
                         colors = coloresItem,
-                        onClick = { navController.navigate(Screen.MisReservas.route) }
+                        onClick = { navController.navegarA(Screen.MisReservas.route) }
                     )
                     NavigationBarItem(
                         icon = { Icon(Icons.Default.MeetingRoom, contentDescription = "Espacios") },
                         label = { Text("Espacios", maxLines = 1) },
                         selected = currentRoute == Screen.Catalogo.route,
                         colors = coloresItem,
-                        onClick = { navController.navigate(Screen.Catalogo.route) }
+                        onClick = { navController.navegarA(Screen.Catalogo.route) }
                     )
 
                     if (usuarioActual?.rol == RolUsuario.INSPECTORIA) {
@@ -273,14 +282,14 @@ fun MainApp(viewModel: ReservaViewModel) {
                             label = { Text("Panel", maxLines = 1) },
                             selected = currentRoute == Screen.AdminDashboard.route,
                             colors = coloresItem,
-                            onClick = { navController.navigate(Screen.AdminDashboard.route) }
+                            onClick = { navController.navegarA(Screen.AdminDashboard.route) }
                         )
                         NavigationBarItem(
                             icon = { Icon(Icons.Default.History, contentDescription = "Historial") },
                             label = { Text("Historial", maxLines = 1) },
                             selected = currentRoute == Screen.Historial.route,
                             colors = coloresItem,
-                            onClick = { navController.navigate(Screen.Historial.route) }
+                            onClick = { navController.navegarA(Screen.Historial.route) }
                         )
                     }
                 }
@@ -320,7 +329,12 @@ fun MainApp(viewModel: ReservaViewModel) {
             composable(Screen.MisReservas.route) { MisReservasScreen(viewModel) }
             composable(Screen.Catalogo.route) { CatalogoScreen(viewModel) }
 
-            composable(Screen.AdminDashboard.route) { AdminDashboardScreen(viewModel) }
+            composable(Screen.AdminDashboard.route) {
+                AdminDashboardScreen(
+                    viewModel,
+                    onBloquearEspacio = { navController.navigate(Screen.BloquearEspacio.route) }
+                )
+            }
             composable(Screen.Historial.route) { HistorialScreen(viewModel) }
         }
     }

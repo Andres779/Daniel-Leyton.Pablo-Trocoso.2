@@ -20,3 +20,13 @@ data class AuditoriaEntity(
     val accion: String,
     val detalle: String
 )
+
+/** Copia local (caché) de un espacio del servidor. `tipo` = nombre del enum TipoEspacio. */
+@Entity(tableName = "espacios")
+data class EspacioEntity(
+    @PrimaryKey val tipo: String,
+    val descripcion: String,
+    val ubicacion: String,
+    val capacidad: Int,
+    val estado: String
+)

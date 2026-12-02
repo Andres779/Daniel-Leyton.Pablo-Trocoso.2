@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.*
@@ -19,6 +20,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.mpaz_tickets.model.EstadoReserva
 import com.example.mpaz_tickets.model.ReservaViewModel
+import com.example.mpaz_tickets.ui.theme.ColorAprobada
+import com.example.mpaz_tickets.ui.theme.ColorPendiente
+import com.example.mpaz_tickets.ui.theme.ColorRechazada
 
 // Cuántos registros se muestran de una vez; cada "Mostrar más" agrega otros tantos
 private const val TAMANO_PAGINA = 20
@@ -44,14 +48,54 @@ private fun parsearCambioEstado(detalle: String): CambioEstado? {
     return CambioEstado(m.groupValues[1], anterior, nuevo, m.groups[4]?.value)
 }
 
+/** Opciones del filtro; cada una indica qué acciones de auditoría deja pasar. */
+private enum class FiltroHistorial(val etiqueta: String, val coincide: (String) -> Boolean) {
+    TODOS("Todos", { true }),
+    LOGIN("Login", { it == "Login" }),
+    LOGOUT("Logout", { it == "Logout" }),
+    ACTUALIZACION("Actualización de reserva", { it == "Actualización" }),
+    EVIDENCIA("Evidencia", { it.startsWith("Evidencia") }),
+    RESERVA("Reserva", { it == "Reserva Creada" || it == "Bloqueo de Espacio" }),
+    ESPACIO("Espacio (cambio de estado)", { it == "Cambio de Estado de Espacio" })
+}
+
+/** Cambio de estado de un espacio leído desde el texto de auditoría. */
+private data class CambioEspacio(val espacio: String, val anterior: String, val nuevo: String)
+
+// Formato que escribe ReservaViewModel.registrarCambioEstadoEspacio():
+// "El recinto 'Biblioteca' cambió del estado 'Disponible' a 'Ocupado'"
+private val patronCambioEspacio =
+    Regex("""^El recinto '(.+)' cambió del estado '(.+)' a '(.+)'$""")
+
+/** Devuelve null en registros antiguos (sin estado anterior): se muestran como texto plano. */
+private fun parsearCambioEspacio(detalle: String): CambioEspacio? {
+    val m = patronCambioEspacio.find(detalle) ?: return null
+    return CambioEspacio(m.groupValues[1], m.groupValues[2], m.groupValues[3])
+}
+
+@Composable
+private fun colorDeEstadoEspacio(estado: String) = when (estado) {
+    "Disponible" -> ColorAprobada
+    "Ocupado" -> ColorPendiente
+    "En Mantenimiento" -> MaterialTheme.colorScheme.secondary
+    else -> ColorRechazada
+}
+
 @Composable
 fun HistorialScreen(viewModel: ReservaViewModel) {
     val historial by viewModel.historial.collectAsState()
 
     // Paginación: se recuerda aunque se rote la pantalla
     var cantidadVisible by rememberSaveable { mutableStateOf(TAMANO_PAGINA) }
-    val visibles = historial.take(cantidadVisible)
-    val restantes = historial.size - visibles.size
+
+    // Filtro por tipo de acción (se guarda el nombre del enum para sobrevivir a rotaciones)
+    var filtroNombre by rememberSaveable { mutableStateOf(FiltroHistorial.TODOS.name) }
+    val filtro = FiltroHistorial.valueOf(filtroNombre)
+    var menuFiltroAbierto by remember { mutableStateOf(false) }
+
+    val filtrados = historial.filter { filtro.coincide(it.accion) }
+    val visibles = filtrados.take(cantidadVisible)
+    val restantes = filtrados.size - visibles.size
 
     Column(
         modifier = Modifier
@@ -72,15 +116,52 @@ fun HistorialScreen(viewModel: ReservaViewModel) {
             )
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Filtro por tipo de acción
+        Box {
+            OutlinedButton(
+                onClick = { menuFiltroAbierto = true },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Filtrar: ${filtro.etiqueta}")
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            }
+            DropdownMenu(
+                expanded = menuFiltroAbierto,
+                onDismissRequest = { menuFiltroAbierto = false }
+            ) {
+                FiltroHistorial.values().forEach { opcion ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                opcion.etiqueta,
+                                fontWeight = if (opcion == filtro) FontWeight.Bold else FontWeight.Normal
+                            )
+                        },
+                        onClick = {
+                            filtroNombre = opcion.name
+                            cantidadVisible = TAMANO_PAGINA // al cambiar de filtro se vuelve a la primera página
+                            menuFiltroAbierto = false
+                        }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (historial.isEmpty()) {
                 item { EstadoVacioHistorial() }
+            } else if (filtrados.isEmpty()) {
+                item { SinResultadosFiltro() }
             }
 
             items(visibles, key = { it.id }) { evento ->
                 val cambio = parsearCambioEstado(evento.detalle)
+                val cambioEspacio = if (cambio == null) parsearCambioEspacio(evento.detalle) else null
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -166,6 +247,27 @@ fun HistorialScreen(viewModel: ReservaViewModel) {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                            } else if (cambioEspacio != null) {
+                                // Cambio de estado de espacio: "Disponible -> Ocupado"
+                                Text(
+                                    "Espacio ${cambioEspacio.espacio}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    EstadoPill(cambioEspacio.anterior, colorDeEstadoEspacio(cambioEspacio.anterior))
+                                    Icon(
+                                        Icons.Default.ArrowForward,
+                                        contentDescription = "cambió a",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp)
+                                            .size(18.dp)
+                                    )
+                                    EstadoPill(cambioEspacio.nuevo, colorDeEstadoEspacio(cambioEspacio.nuevo))
+                                }
                             } else {
                                 Text(
                                     "${evento.detalle}",
@@ -226,6 +328,28 @@ private fun EstadoVacioHistorial() {
         )
         Text(
             "Las acciones del sistema aparecerán aquí.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun SinResultadosFiltro() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            "Sin registros para este filtro",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            "Prueba con otra opción o elige \"Todos\".",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center

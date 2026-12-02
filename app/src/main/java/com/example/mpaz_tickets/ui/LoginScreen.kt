@@ -1,5 +1,6 @@
 package com.example.mpaz_tickets.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -32,10 +33,12 @@ import com.example.mpaz_tickets.model.ReservaViewModel
 @Composable
 fun LoginScreen(viewModel: ReservaViewModel, navController: NavController) {
     // Los campos ahora inician vacíos
-    var correo by remember { mutableStateOf("") }
-    var contrasenia by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf(false) }
-    var verContrasenia by remember { mutableStateOf(false) }
+    var correo by rememberSaveable { mutableStateOf("") }
+    var contrasenia by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf(false) }
+    var mensajeError by rememberSaveable { mutableStateOf("Credenciales incorrectas") }
+    var cargando by remember { mutableStateOf(false) }
+    var verContrasenia by rememberSaveable { mutableStateOf(false) }
 
     // Degradado de marca: verde azulado -> azul marino
     val oscuro = isSystemInDarkTheme()
@@ -148,7 +151,7 @@ fun LoginScreen(viewModel: ReservaViewModel, navController: NavController) {
                 if (error) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "Credenciales incorrectas",
+                        mensajeError,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -158,12 +161,17 @@ fun LoginScreen(viewModel: ReservaViewModel, navController: NavController) {
 
                 Button(
                     onClick = {
-                        if (viewModel.iniciarSesion(correo, contrasenia)) {
-                            navController.navigate(Screen.Home.route) {
-                                popUpTo(Screen.Login.route) { inclusive = true }
+                        cargando = true
+                        viewModel.iniciarSesion(correo, contrasenia) { mensaje ->
+                            cargando = false
+                            if (mensaje == null) {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(Screen.Login.route) { inclusive = true }
+                                }
+                            } else {
+                                mensajeError = mensaje
+                                error = true
                             }
-                        } else {
-                            error = true
                         }
                     },
                     modifier = Modifier
@@ -171,9 +179,9 @@ fun LoginScreen(viewModel: ReservaViewModel, navController: NavController) {
                         .height(52.dp),
                     shape = RoundedCornerShape(14.dp),
                     // Evita que el usuario haga clic si los campos están vacíos
-                    enabled = correo.isNotBlank() && contrasenia.isNotBlank()
+                    enabled = correo.isNotBlank() && contrasenia.isNotBlank() && !cargando
                 ) {
-                    Text("Iniciar Sesión", fontWeight = FontWeight.SemiBold)
+                    Text(if (cargando) "Ingresando..." else "Iniciar Sesión", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

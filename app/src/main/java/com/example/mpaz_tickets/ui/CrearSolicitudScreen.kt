@@ -1,5 +1,6 @@
 package com.example.mpaz_tickets.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.app.DatePickerDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -52,17 +53,17 @@ fun CrearReservaScreen(
     viewModel: ReservaViewModel,
     onReservaCreada: () -> Unit
 ) {
-    var espacio by remember { mutableStateOf(TipoEspacio.LABORATORIO) }
-    var fechaReserva by remember { mutableStateOf("") }
+    var espacio by rememberSaveable { mutableStateOf(TipoEspacio.LABORATORIO) }
+    var fechaReserva by rememberSaveable { mutableStateOf("") }
 
-    var actividadEspecifica by remember { mutableStateOf("") }
-    var cursoGrupo by remember { mutableStateOf("") }
-    var cantidadParticipantes by remember { mutableStateOf("") }
-    var observaciones by remember { mutableStateOf("") }
-    var motivo by remember { mutableStateOf("") }
-    var mensajeError by remember { mutableStateOf("") }
+    var actividadEspecifica by rememberSaveable { mutableStateOf("") }
+    var cursoGrupo by rememberSaveable { mutableStateOf("") }
+    var cantidadParticipantes by rememberSaveable { mutableStateOf("") }
+    var observaciones by rememberSaveable { mutableStateOf("") }
+    var motivo by rememberSaveable { mutableStateOf("") }
+    var mensajeError by rememberSaveable { mutableStateOf("") }
 
-    var mostrarDialogoConfirmacion by remember { mutableStateOf(false) }
+    var mostrarDialogoConfirmacion by rememberSaveable { mutableStateOf(false) }
 
     val formaCampo = RoundedCornerShape(14.dp)
 
@@ -86,13 +87,13 @@ fun CrearReservaScreen(
         "Grupo PIE", "Equipo Docente / UTP", "Otro grupo"
     )
 
-    var horaInicio by remember { mutableStateOf(bloquesHorarios[0]) }
-    var horaFin by remember { mutableStateOf(bloquesHorarios[1]) }
+    var horaInicio by rememberSaveable { mutableStateOf(bloquesHorarios[0]) }
+    var horaFin by rememberSaveable { mutableStateOf(bloquesHorarios[1]) }
 
-    var expandedEspacio by remember { mutableStateOf(false) }
-    var expandedInicio by remember { mutableStateOf(false) }
-    var expandedFin by remember { mutableStateOf(false) }
-    var expandedCurso by remember { mutableStateOf(false) }
+    var expandedEspacio by rememberSaveable { mutableStateOf(false) }
+    var expandedInicio by rememberSaveable { mutableStateOf(false) }
+    var expandedFin by rememberSaveable { mutableStateOf(false) }
+    var expandedCurso by rememberSaveable { mutableStateOf(false) }
 
     // Configuración del Calendario Nativo de Android (Exigiendo 1 día de anticipación)
     val context = LocalContext.current
@@ -396,7 +397,9 @@ fun CrearReservaScreen(
                         val partesInicio = horaInicio.split(" - ")
                         val partesFin = horaFin.split(" - ")
 
-                        val resultado = viewModel.crearReserva(
+                        mostrarDialogoConfirmacion = false
+
+                        viewModel.crearReserva(
                             espacio = espacio,
                             motivo = motivo,
                             fechaReserva = fechaReserva,
@@ -405,15 +408,13 @@ fun CrearReservaScreen(
                             actividadEspecifica = actividadEspecifica,
                             cursoGrupo = cursoGrupo,
                             cantidadParticipantesStr = cantidadParticipantes
-                        )
-
-                        mostrarDialogoConfirmacion = false
-
-                        if (resultado == "Éxito") {
-                            onReservaCreada()
-                        } else {
-                            // Muestra el error (ya sea por capacidad excedida o por duplicado)
-                            mensajeError = resultado
+                        ) { resultado ->
+                            if (resultado == "Éxito") {
+                                onReservaCreada()
+                            } else {
+                                // Error del servidor (capacidad excedida, 24 h, choque de horario...)
+                                mensajeError = resultado
+                            }
                         }
                     }
                 ) {

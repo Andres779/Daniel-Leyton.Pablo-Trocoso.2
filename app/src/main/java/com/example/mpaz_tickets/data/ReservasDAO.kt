@@ -2,20 +2,20 @@ package com.example.mpaz_tickets.data
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
+@JvmSuppressWildcards
 interface ReservasDao {
-    @Insert
-    @JvmSuppressWildcards
-    suspend fun insertar(solicitud: SolicitudReserva): Long
-
     @Query("SELECT * FROM solicitudes")
     fun listar(): Flow<List<SolicitudReserva>>
 
-    @Update
-    @JvmSuppressWildcards
-    suspend fun actualizar(solicitud: SolicitudReserva): Int
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertarTodas(solicitudes: List<SolicitudReserva>): List<Long>
+
+    // Solo para refrescar la caché con lo que devuelve el servidor
+    @Query("DELETE FROM solicitudes")
+    suspend fun vaciarCache(): Int
 }
